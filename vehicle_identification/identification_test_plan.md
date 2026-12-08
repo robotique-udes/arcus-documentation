@@ -8,15 +8,15 @@
 
 ## Current state of Arcus (surveyed December 2, 2026)
 
-Compared against the `arcus` repository (branch `global_localization`) and `arcus-simulation` (branch `improve_map_cleaner`). The `arcus-vesc` repository was not reviewed: the VESC configuration (ERPM and servo gains) is not verified.
+Compared against the `arcus` repository (branch `global_localization`) and `arcus-simulation` (branch `improve_map_cleaner`). `arcus-vesc` (branch `main`) was reviewed for topic names, frames and the current VESC parameters: `speed_to_erpm_gain` 4514, `steering_angle_to_servo_gain` −0.75, `steering_angle_to_servo_offset` 0.545, `wheelbase` 0.325 (in `vesc_ackermann/launch/*.launch.xml`). These are the starting values that T05–T07 replace.
 
 | Topic | What exists | Consequence for this plan |
 |---|---|---|
 | Recordings | `arcus/resources/`: `/scan`, `/tf`, `/tf_static`, `/odometry/filtered` (+ `/map`) | **Unusable for identification**: no commands (`/drive`), no IMU, no VESC data. A dedicated recording profile is needed (§1.3). |
 | Manual control | `drive_controller`: gamepad → `/controller/drive` (speed = trigger × 3 m/s), publishes `/deadman_active` | The dead-man switch already exists; reuse it for the commander. |
 | Multiplexer | `arcus_master`: priorities gamepad > safety > Pure Pursuit > disparity, output `/drive` | The `sysid_commander` plugs in as a new source (§1.2). |
-| Localization | Particle filter → `/pf/pose/odom`; EKF (`robot_localization`) → `/odometry/filtered` (odometry + IMU) | v_x and r available from the EKF; v_y is not estimated anywhere. |
-| Vehicle parameters | Only in `pure_pursuit_params.yaml`: `wheelbase_m: 0.325`, `a_lat_max: 2.4`, `a_accel_max: 9.0`, `a_brake_max: 7.5` | No measured, documented values. `a_lat_max = 2.4 m/s²` is very conservative (≈ 0.25 g): probably compensating for unmodeled understeer. T13 will show how much there is to gain. |
+| Localization | Particle filter → `/pf/pose/odom`; EKF (`robot_localization`) → `/odometry/filtered` (odometry + IMU) | v_x and r available from the EKF; v_y is not estimated anywhere (and if the EKF fuses VESC odometry with v_y = 0, its v_y is pinned near zero). `base_link` is on the **rear axle**, so any velocity read from these topics is the rear-axle velocity, not the CG velocity. T13a needs a usable v_y at 50 Hz: it is computed offline by `estimate_vy.py` (particle filter pose differentiation, as ForzaETH does) and checked in T00 step 7. |
+| Vehicle parameters | Only in `pure_pursuit_params.yaml`: `wheelbase_m: 0.325`, `a_lat_max: 2.4`, `a_accel_max: 9.0`, `a_brake_max: 7.5` | No measured, documented values. `a_lat_max = 2.4 m/s²` is very conservative (≈ 0.25 g): probably compensating for unmodeled understeer. T13a–T13b will show how much there is to gain. |
 | Simulator | `f1tenth_gym` vendored in the repository, **default parameters** (m = 3.74 kg, I_z = 0.047, l_f + l_r = 0.330 m, μ = 1.05, linear tires, steering delay of 2 steps of 10 ms) | The simulator is not the car: its wheelbase (0.330 m) already differs from Pure Pursuit's (0.325 m). |
 | Calibration tools | `offline_sensor_calibration.py` (LiDAR beam model for the particle filter) | Reuse its rosbag and TF reading code for the identification scripts. |
 
@@ -27,28 +27,31 @@ Compared against the `arcus` repository (branch `global_localization`) and `arcu
 | ID | Test | Parameters obtained | Speed | Duration | Depends on | Blocks |
 |---|---|---|---|---|---|---|
 | T00 | Preparation and checks | — | — | 1 h | — | everything |
-| T01 | Geometry | L, track width, r_wheel, mechanical δ_max | static | 30 min | — | T05 |
-| T02 | Mass and weight distribution | m, l_f, l_r | static | 30 min | T01 | T03, T13 |
-| T03 | Center of gravity height | h | static | 1 h | T02 | T13 (load transfer) |
-| T04 | Yaw inertia (bifilar pendulum) | I_z | static | 1 h | T02 | T14 |
+| T01 | Geometry | L, track width, r_wheel, mechanical δ_max | static | 30 min | — | T05, T13a |
+| T02 | Mass and weight distribution | m, l_f, l_r | static | 30 min | T01 | T03, T13a |
+| T03 | Center of gravity height | h | static | 1 h | T02 | T14 (load transfer, optional) |
+| T04 | Yaw inertia (bifilar pendulum) | I_z | static | 1 h | T02 | T13a, T14 |
 | T05 | Steering offset | `steering_angle_to_servo_offset` | ≤ 1 m/s | 30 min | T00 | T06 |
-| T06 | Steering gain and table | `steering_angle_to_servo_gain`, table δ(cmd) | ≤ 1 m/s | 2 h | T05 | T08, T13 |
+| T06 | Steering gain and table | `steering_angle_to_servo_gain`, table δ(cmd) | ≤ 1 m/s | 2 h | T05 | T08, T13a |
 | T07 | Speed gain | `speed_to_erpm_gain/offset` | 1–6 m/s | 1 h | T00 | T09, T10 |
 | T08 | Servo dynamics | τ_δ, δ̇_max | ≤ 1.5 m/s | 1 h | T06 | T12, T14 |
 | T09 | VESC speed loop | τ_v | 1–6 m/s | 1 h | T07 | T12, T14 |
 | T10 | Max acceleration and braking | a_max(v), a_min(v) | 0–max | 1 h | T07 | speed profile |
 | T11 | Coast-down (optional) | c₀, c₁, c₂ | 0–6 m/s | 30 min | T07 | — |
-| T12 | Total delay | τ_delay | 1–3 m/s | 1 h | T08, T09 | T14, controllers |
-| T13 | Steady-state circles | μ, Pacejka (B, C, D) front/rear, MAP table | 1–max | 1 day | T02, T06, T07 | T14, dynamic MAP |
-| T14 | Dynamic maneuvers + multi-step fit | Refined Pacejka, verified I_z | 2–max | 1–2 days | T13 | dynamic MPC/MPPI |
+| T12 | Total delay | τ_delay | 1–3 m/s | 1 h | T08, T09 | T13a, T14, controllers |
+| T13a | On-track tire identification (ForzaETH) | Pacejka (B, C, D, E) front/rear, MAP table | race | ½ day | T00 (v_y), T02, T04, T06, T12 | T13b, T14, dynamic MAP |
+| T13b | Reduced steady-state circles (validation) | μ (D at the peak), understeer gradient, measured MAP table | 1–max | ½ day | T13a | T14 |
+| T14 | Dynamic maneuvers + multi-step fit | Refined Pacejka, verified I_z | 2–max | 1–2 days | T13a, T13b | dynamic MPC/MPPI |
 | T15 | Cross-validation | — (acceptance) | race | ½ day | T14 | parameter release |
-| T16 | Quick procedure at competition | μ and Pacejka on a new surface | race | 15 min | T14 | — |
+| T16 | Quick procedure at competition | Pacejka on a new surface (T13a method) | race | 15 min | T13a, T14 | — |
+| T17 | Per-sector grip | μ(s) per sector (raceline `mu` column) | race | ½ day, then each session | T13a, T13b (T15 for stage C) | speed profile, MPC, MPPI |
 
 **Controller unlock phases**:
 - **After T00–T07** → all three controllers in kinematic form (MAP ≈ Pure Pursuit, LTV-MPC, MPPI `kinematic_ST`).
 - **After T08–T12** → δ̇/a inputs and delay compensation in MPC and MPPI.
-- **After T13** → dynamic MAP table.
+- **After T13a–T13b** → dynamic MAP table.
 - **After T14–T15** → NMPC and MPPI `dynamic_ST`, updated simulator.
+- **After T17** → per-sector μ in the speed profile and in the controllers (runtime μ parameter).
 
 ---
 
@@ -60,7 +63,7 @@ Compared against the `arcus` repository (branch `global_localization`) and `arcu
 - 2 thin non-elastic strings of 1.5–2 m (braided fishing line), a solid anchor point (T04), stopwatch.
 - Chalk or floor-marking tape, cones.
 - Phone filming at 240 fps (optional, T08).
-- Protection: foam or bumpers around the test area for T10, T13, T14.
+- Protection: foam or bumpers around the test area for T10, T13b, T14.
 - Charged batteries (≥ 2), voltmeter.
 
 ### 1.2 Software setup required before any driving test
@@ -71,32 +74,40 @@ Compared against the `arcus` repository (branch `global_localization`) and `arcu
 | **Dead-man switch** | The gamepad button must be held for commands to go through; releasing = stop (speed 0). **In Arcus**: the commander only publishes while `/deadman_active` is true (published by `drive_controller`). Test before every session. |
 | **Limits** | Max speed and max steering configurable per test, enforced downstream of the commander. |
 | **Clock** | All nodes on the same machine or synchronized (chrony). Check that message timestamps are acquisition times, not publication times. |
-| **Recording** | `ros2 bag record` with the topic list below, MCAP format. |
+| **Recording** | `ros2 bag record` with the topic list below, MCAP format. **In Arcus**: automatic in `sysid_commander`; `sysid_record` for runs without it (see [arcus_sysid](../code-and-simulation/arcus-repo/arcus_sysid.md), §4.5). |
+
+**Running a profile.** Tests that have a profile in `arcus_sysid/profiles/` give the exact commands under **Run**: the first line checks the profile (segments, duration, distance driven) before going on track, the second plays it and records the bag. Replace `<surface>` with the surface label of the day (e.g. `polished-concrete`). Before launching, start the car stack **without Pure Pursuit or disparity**; after launching, release and press the dead-man button to start, and again after each pause. Full workflow: [arcus_sysid](../code-and-simulation/arcus-repo/arcus_sysid.md), §3.
 
 ### 1.3 Topics to record (Arcus names)
 
-Names marked ⚠️ come from the standard VESC driver or the simulator and **must be confirmed on the car** (`ros2 topic list`), since the `arcus-vesc` repository was not reviewed.
+Names checked against `arcus-vesc` (`vesc_driver`, `vesc_ackermann`, `arcus_bringup`) and `arcus` (particle filter). Nodes run without a namespace, so these are the names on the car.
 
 | Topic | Content | Used by |
 |---|---|---|
 | `/drive` | Output of `arcus_master` (δ_cmd, v_cmd actually sent) | all |
 | `/sysid/drive` | Commander setpoint, before the master | arbitration check |
 | `/deadman_active` | Dead-man switch state | segmentation (discard released segments) |
-| `/sensors/core` ⚠️ | VESC: ERPM, voltage, motor current, duty cycle | T07, T09, T10, T11 |
-| `/sensors/servo_position_command` ⚠️ | Raw servo command | T05, T06, T08 |
-| `/imu/data` ⚠️ | Gyro (r), accelerometer (a_x, a_y) — name used by the EKF in simulation | T08, T12, T13, T14 |
+| `/sensors/core` | VESC: ERPM, voltage, motor current, duty cycle | T07, T09, T10, T11 |
+| `/sensors/servo_position_command` | Raw servo command | T05, T06, T08 |
+| `/imu/raw` | IMU of the VESC (`sensor_msgs/Imu`, frame `ego_racecar/imu`): gyro (r), accelerometer (a_x, a_y). The EKF's `imu0` | T08, T12, T13a, T13b, T14 |
 | `/scan` | LiDAR | offline localization |
-| `/pf/pose/odom` | Particle filter pose | T05–T14 |
-| `/odometry/filtered` | EKF output (filtered v_x, r) | comparison, T09 |
-| `/odom` ⚠️ | Raw VESC odometry (EKF input) | T07, comparison |
+| `/pf/pose/odom` | Particle filter pose (`map` → `ego_racecar/base_link`, with its own stamps) — source of v_y | T05–T14 |
+| `/odometry/filtered` | EKF output (filtered v_x, r), expressed at `base_link` (rear axle). Its v_y is **not** used (see T00 step 7) | T09, T13a (v_x) |
+| `/odom` | Raw VESC odometry from `vesc_to_odom` (EKF input). Its yaw rate is computed from the servo command (`use_servo_cmd_to_calc_angular_velocity: true`), not measured, and its v_y is always 0 | T07, comparison |
 | `/tf`, `/tf_static` | Frames | all |
 | `/sysid/marker` | Segment start/end markers published by the commander | automated processing |
 
-To add: a `sysid_record.launch.py` launcher that records exactly this list, so the problem with the current recordings is not repeated.
+In Arcus, `arcus_sysid` records this list automatically for commander runs, and `ros2 run arcus_sysid sysid_record --test <ID>` records it for anything else (T13a laps, manual driving). Both use the naming of §1.4 and write a `sysid_run.yaml` describing the run next to the bag data, so the problem with the current recordings is not repeated.
+
+**Reference point.** `base_link` is on the **rear axle**. In the TF tree the frame is named **`ego_racecar/base_link`**; this document writes `base_link` for short when it means the point, and the full name wherever a frame is looked up or stamped. Every velocity read from `/odometry/filtered`, `/pf/pose/odom` or the TF tree is therefore the velocity of the rear axle center. The model state is at the CG: v_x is the same at both points, but
+
+  **v_y,CG = v_y,base_link + l_r · r**
+
+Convert exactly once, in the processing script that needs CG quantities, and write in each report which point a v_y refers to. Exception: ForzaETH's code already applies this conversion itself (see T13a), so it must receive the raw `base_link` value.
 
 ### 1.4 Naming and session log
 
-- Recording names: `YYYYMMDD_<surface>_<testID>_<variant>_<run#>` — e.g. `20261210_polished-concrete_T13_d+0.20_03`.
+- Recording names: `YYYYMMDD_<surface>_<testID>_<variant>_<run#>` — e.g. `20261210_polished-concrete_T13b_d+0.20_03`.
 - **Session log** (one per day, in `sysid/sessions/YYYYMMDD.md`):
   - surface and location, ambient temperature;
   - tires (model, wear, cleaned yes/no);
@@ -115,7 +126,7 @@ Each test produces:
 
 ### 1.6 Safety
 
-- Clear area of at least 8 × 8 m for T13, with protection.
+- Clear area of at least 8 × 8 m for T13b, with protection. For T13a, the usual track with its barriers.
 - Nobody in the path; the operator holds the dead-man switch.
 - Increase speed **in steps**; never start a test at the top step.
 - Stop as soon as unexpected behavior appears (oscillation, vibration, loss of localization).
@@ -129,15 +140,30 @@ Each test produces:
 **Procedure**
 1. Check the mechanics: steering play (move the wheel by hand, note the play in degrees), wheel nuts, tire condition, no rubbing.
 2. **Lock the suspension** if possible for T02–T04 (zip ties), release it afterwards. Note the configuration.
-3. Gyro bias: car stationary for 60 s, record `/imu`. Bias = mean of r; noise = standard deviation.
+3. Gyro bias: car stationary for 60 s, record `/imu/raw`. Bias = mean of r; noise = standard deviation. From the same recording, note the accelerometer bias on a_x and a_y, and measure the IMU position (d_x, d_y) relative to `base_link` to ±5 mm; check it against the static TF (`ego_racecar/base_link` → `ego_racecar/imu`, from `arcus_bringup/launch/ego_racecar.xacro`, which currently says x = 0.15 m, y = 0). The IMU is the one inside the VESC, so measure to the VESC's IMU chip. Both are only needed if `estimate_vy.py` has to fall back to its IMU method.
 4. Synchronization: give the car one sharp shake at the start of each recording (a common IMU / VESC / pose spike) to check alignment offline.
 5. Check localization: drive a slow lap of the area, check that the pose does not jump.
-6. Check the commander: play a profile with the wheels off the ground and compare sent and received commands.
+6. Check the commander: play a profile with the wheels off the ground and compare sent and received commands (`/sysid/drive`, `/drive`, `/sensors/core`, `/sensors/servo_position_command`).
+
+   **Run** — profile `T00_commander_check` (steering left/right/center, speed 1 then 2 m/s, a short steering chirp; 12 s), car on a stand:
+   ```bash
+   ros2 run arcus_sysid sysid_profile T00_commander_check
+   ros2 launch arcus_sysid commander.launch.py profile:=T00_commander_check surface:=stand variant:=wheels-up
+   ```
+7. **v_y check (required by T13a)**. v_y is computed offline by `estimate_vy.py` (Appendix B), using ForzaETH's method: differentiate the particle filter pose (`map` → `ego_racecar/base_link`) and rotate it into the car frame. Because `base_link` is on the rear axle, the result is directly v_y,base_link. Then drive:
+   - a straight line at 2 m/s: v_y,base_link must average ≈ 0;
+   - constant-steering circles at 1 m/s (δ = ±0.2): the rear axle barely slips at this speed, so v_y,base_link must also average ≈ 0 (this is why the rear axle is a convenient reference: any non-zero mean is estimator bias, not physics);
+   - the same circles at 3–4 m/s: v_y,base_link must become clearly non-zero, **pointing to the outside of the turn** (the rear slides out to create its slip angle), with the same magnitude left and right.
+
+   ⚠️ Do not use the EKF's v_y. Our EKF (`arcus_bringup/config/ekf.yaml`) fuses `/odom` from `vesc_to_odom`, which hard-codes v_y = 0 (`vesc_to_odom.cpp`, as in ForzaETH's), so its v_y is pinned near zero. ForzaETH also ignores it and overwrites it with the pose derivative.
+
+   If the noise criterion below fails (particle filter too jittery), switch `estimate_vy.py` to its IMU method and repeat the check.
 
 **Acceptance criteria**
 - Stable gyro bias (variation < 0.005 rad/s over 60 s).
 - Apparent time offset between IMU and VESC on the sync spike < 10 ms.
 - Steering play recorded (if above ~2°, fix it before T05).
+- v_y,base_link: |mean| < 0.02 m/s on the straight line and on the 1 m/s circles; at 3–4 m/s, sign toward the outside of the turn and left/right magnitudes within ±20 %; noise standard deviation < 0.05 m/s after a 5 Hz low-pass filter. Record the `estimate_vy.py` method used (pose derivative or IMU fallback) in the session log.
 
 ---
 
@@ -191,6 +217,8 @@ Each test produces:
 
 **Criteria**: spread < 10 %. If the measurement is too noisy (scale not precise enough), keep an estimate (height of the middle of the battery) and mark it as such in the provenance.
 
+**Priority**: low. T13a ignores load transfer, so h is not needed for the tires. It is only used if the MPC or the simulator models load transfer (T14 onward).
+
 ---
 
 ## T04 — Yaw inertia (bifilar pendulum)
@@ -225,6 +253,13 @@ Each test produces:
 3. Measure the lateral deviation at the end (particle filter or floor marks).
 4. Adjust the offset, repeat. Drive the line **in both directions**.
 
+**Run** — profile `T05_steering_offset` (4 passes of 5 m at 1 m/s, δ = 0; turn the car around during each pause so the line is driven twice in each direction):
+```bash
+ros2 run arcus_sysid sysid_profile T05_steering_offset
+ros2 launch arcus_sysid commander.launch.py profile:=T05_steering_offset surface:=<surface> variant:=offset-<value>
+```
+Put the offset under test in `variant` (e.g. `variant:=offset-0.545`), so each adjustment gets its own bag.
+
 **Processing**: fit a line to the pose; residual curvature κ → angle offset ≈ atan(L·κ). Correct the offset accordingly (through the current gain).
 
 **Criteria**: lateral deviation < 5 cm over 5 m, in both directions.
@@ -237,8 +272,15 @@ Each test produces:
 
 **Procedure**
 1. Commands: 9 values left and 9 right, from ~10 % to 100 % of full lock, plus 0.
-2. For each: v = 0.8 m/s (slow enough to avoid sliding), drive **at least 1.5 laps** of the circle.
-3. Check the speed is low enough: a_y = v²/R must stay < 0.5 m/s².
+2. For each: v = 0.6 m/s (slow enough to avoid sliding), drive **1.75 laps** of the circle (the first quarter lap is discarded).
+3. Check the speed is low enough: a_y = v²/R must stay < 0.5 m/s². At full lock (0.36 rad, R ≈ 0.86 m) 0.6 m/s gives 0.42 m/s²; 0.8 m/s would give 0.74 m/s².
+
+**Run** — profile `T06_steering_table` (±0.04 to ±0.36 rad in 0.04 rad steps, 0.6 m/s, 1.75 laps each, a pause after every circle; about 15 min and 514 m):
+```bash
+ros2 run arcus_sysid sysid_profile T06_steering_table
+ros2 launch arcus_sysid commander.launch.py profile:=T06_steering_table surface:=<surface>
+```
+Small angles need a lot of room (0.04 rad is a 16 m diameter circle): remove from the profile the values the area cannot fit. Lap durations use the profile's `vehicle.wheelbase`; update it after T01.
 
 **Processing**
 1. Keep the settled part (skip the first quarter lap).
@@ -267,6 +309,13 @@ Each test produces:
 2. Setpoint steps: 1, 2, 3, 4, 5, 6 m/s (space permitting). 3 passes per step.
 3. Measure the actual speed: slope of the particle filter position over the usable zone (or time between two marks).
 
+**Run** — profile `T07_speed_gain` (1 to 6 m/s, 3 passes of 10 m each, accelerating at 2 m/s² and braking at 3 m/s²; reposition the car during each pause):
+```bash
+ros2 run arcus_sysid sysid_profile T07_speed_gain --max-speed 6.0
+ros2 launch arcus_sysid commander.launch.py profile:=T07_speed_gain max_speed:=6.0 surface:=<surface>
+```
+`max_speed:=6.0` is required: the default limit is 3 m/s. 6 m/s needs about 25 m of straight (9 + 10 + 6 m); remove the speeds that do not fit.
+
 **Processing**: linear regression of measured ERPM against actual speed → gain and offset. Check consistency with r_wheel and the gear ratio.
 
 **Criteria**: residual error < 2 % over the whole range. Non-linearity at high speed indicates wheel spin or a drivetrain problem.
@@ -281,6 +330,12 @@ Each test produces:
 1. Constant v = 1–1.5 m/s.
 2. Steering steps: 0 → ±0.05, 0 → ±0.15, 0 → ±0.30 rad, and direct reversals −0.3 → +0.3. Hold each for 1 s.
 3. 5 repetitions of each.
+
+**Run** — profile `T08_servo_steps` (steps of ±0.05, ±0.15, ±0.30 rad held 1 s, 5 repetitions each, then 5 reversals −0.3 → +0.3, at 1.2 m/s; a pause after each block to reposition, about 25 m per block):
+```bash
+ros2 run arcus_sysid sysid_profile T08_servo_steps
+ros2 launch arcus_sysid commander.launch.py profile:=T08_servo_steps surface:=<surface>
+```
 
 **Processing A**
 - At low speed without sliding, δ(t) ≈ atan(L · r(t) / v(t)) → reconstruct the angle from the gyro.
@@ -300,6 +355,13 @@ Each test produces:
 **Procedure**
 1. Straight line. Profiles: 1 → 3, 3 → 5, 5 → 2, 2 → 4 m/s; 1.5 s steps.
 2. Battery fully charged **and** half charged (2 series).
+
+**Run** — profile `T09_speed_loop` (two passes, 1 → 3 → 5 and 5 → 2 → 4 m/s with 1.5 s steps, about 18 m and 22 m; reposition during the pause):
+```bash
+ros2 run arcus_sysid sysid_profile T09_speed_loop --max-speed 5.0
+ros2 launch arcus_sysid commander.launch.py profile:=T09_speed_loop max_speed:=5.0 surface:=<surface> variant:=full-battery
+```
+`max_speed:=5.0` is required. Run it a second time with `variant:=half-battery`.
 
 **Processing**
 - Actual speed: ERPM / gain (T07), cross-checked with the particle filter.
@@ -344,8 +406,14 @@ Each test produces:
 **Procedure**
 1. Constant v = 2 m/s.
 2. **Steering chirp**: sine of amplitude 0.1 rad, frequency 0.5 → 4 Hz over 15 s. 3 repetitions.
-3. Speed steps (reuse T09).
+3. Speed steps (reuse the T09 recordings).
 4. Separately measure the **localization delay**: scan timestamp vs published pose timestamp, on a normal recording.
+
+**Run** — profile `T12_steering_chirp` (chirp 0.1 rad, 0.5 → 4 Hz over 15 s at 2 m/s, 3 repetitions of about 35 m; reposition during the pauses):
+```bash
+ros2 run arcus_sysid sysid_profile T12_steering_chirp
+ros2 launch arcus_sysid commander.launch.py profile:=T12_steering_chirp surface:=<surface>
+```
 
 **Processing**
 - Cross-correlation between δ_cmd(t) and δ reconstructed from r(t) → actuator + sensor delay.
@@ -353,60 +421,114 @@ Each test produces:
 
 **Criteria**: delays stable within ±5 ms between repetitions.
 
-**Deliverable**: τ_delay_actuation and τ_delay_localization kept separate (the controllers do not all have the same compute latency).
+**Deliverable**: τ_delay_actuation and τ_delay_localization kept separate (the controllers do not all have the same compute latency). τ_delay_actuation also sets the steering shift used by T13a (ForzaETH hard-codes 5 samples, i.e. 100 ms at 50 Hz).
 
 ---
 
-## T13 — Steady-state circles (tires)
+## T13a — On-track tire identification (ForzaETH method)
 
-**Parameters**: μ, cornering stiffnesses, simplified Pacejka (B, C, D) front and rear, understeer gradient, **MAP table** δ(a_lat, v).
+**Parameters**: Magic Formula coefficients B, C, D, E for the front and rear axles; the **MAP table** δ(a_lat, v) generated from the fitted model.
+
+**Method** (Dikici et al., see Appendix C): a nominal dynamic single-track model, lateral only (states v_y, r; inputs v_x, δ), is corrected by a small neural network trained on the one-step prediction error of normal driving data. The corrected model is then driven virtually through a slow steering ramp at constant speed (0 → 0.4 rad over 10 s). That gives steady-state data, from which the axle forces are computed and a Pacejka curve is fitted per axle. The fitted tires replace the nominal ones and the loop repeats (6 iterations by default). m, I_z, l_f, l_r and L are **fixed inputs**, not identified. Load transfer and longitudinal dynamics are ignored.
+
+### Prerequisites
+- **T00 step 7 passed**: v_y from `estimate_vy.py` meets the bias, sign and noise criteria.
+- **T01, T02, T04**: L, m, l_f, l_r, I_z. Errors in these go straight into the tire coefficients.
+- **T05, T06**: the method uses the *commanded* steering angle, so the commanded angle must equal the real one.
+- **T12**: τ_delay_act sets the steering shift (see Processing, step 4).
+
+### Procedure
+1. Usual track with its barriers. Tires cleaned, 2 warm-up laps.
+2. Drive laps with **Pure Pursuit** and the current speed profile, through `arcus_master` as in a race (no commander needed). Record with `ros2 run arcus_sysid sysid_record --test T13a --surface <surface> --variant <80pct|100pct>`.
+3. **Run 1**: speed profile at 80 %, at least 30 s of driving above 1 m/s (≈ 3 laps). **Run 2**: 100 %.
+4. **Iterate**: fit → generate the MAP table → drive with MAP (or Pure Pursuit with a raised `a_lat_max`) at a higher speed → fit again. The method only knows the slip angles it has seen, so each iteration widens the valid range. Stop when the largest slip angle reached stops increasing, or at the safe speed limit.
+5. Repeat the final run **3 times** for repeatability.
+
+Lap data contains transients; that is expected. The steady-state assumption is only applied to the virtual data generated by the corrected model.
+
+### Processing (`forzaeth_adapter.py`, offline)
+1. `bag_to_parquet` → `estimate_vy.py` → resample to **50 Hz** (their fixed time step, 0.02 s): v_x (EKF), v_y,base_link (`estimate_vy.py`), r (gyro, bias removed), δ = `steering_angle` of `/drive` (output of `arcus_master`, i.e. what the servo actually received). Their code then applies its own zero-phase low-pass filter (Butterworth, order 3, cutoff ≈ 2.5 Hz) to all four signals.
+2. **v_y is passed as the raw `base_link` (rear axle) value.** ForzaETH's training code adds l_r · r to v_y whenever `racecar_version` is not `"SIM"`, because their state estimate is also at the rear axle. That is exactly our conversion (§1.3). Run it with a non-`"SIM"` version name and **do not convert in the adapter**, or the correction is applied twice.
+3. Keep samples with v_x > 1 m/s; write a CSV with the header `v_x,v_y,omega,delta`.
+4. **Steering shift**: their code shifts δ by a hard-coded 5 samples (100 ms). Replace it with round(τ_delay_act / 0.02) from T12.
+5. Run their training (vendored copy of `src/helpers` from ForzaETH/On-Track-SysID, MIT license, with the ROS 1 / `rospkg` path lookups removed) with their defaults from `params/nn_params.yaml`: `num_of_iterations: 6`, `num_of_epochs: 100`, `lr: 0.0005`.
+6. Convert their output (`C_Pf`, `C_Pr`, four numbers each) into our parameter file, after the checks below.
+7. **Slip angle coverage**, from the measured data. With the reference at the rear axle, the slip angles need no CG conversion:
+   - α_r = −atan(v_y,base_link / v_x)
+   - α_f = δ − atan((v_y,base_link + L · r) / v_x)
+
+   Report the 95th percentile of |α_f| and |α_r|: this is the **valid range** of the fit. The paper only found its fits reliable up to about 0.15 rad (front) and 0.13 rad (rear).
+8. Generate the MAP table from the fitted model (architecture, §6.1). Mark the cells whose slip angles fall outside the valid range as extrapolated.
+
+### Before the first use
+- **Coefficient order**: check in their `pacejka_formula.py` and `solve_pacejka.py` that each four-number vector is [B, C, D, E].
+- **Normalization of D**: our convention is F_y = F_z · D · sin(C · atan(B·α − E·(B·α − atan(B·α)))), with D ≈ μ. Their shipped values (D ≈ 0.38) are far from their reference values (D ≈ 0.69), which suggests a different normalization. Find it and convert.
+- **Data duration**: their README says 50 s, `nn_params.yaml` says 30 s. The code uses the YAML.
+- **Simulation recovery test**: once the simulator uses the shared Pacejka model (architecture, §11), run the whole T13a chain on simulated laps with known tires. B, C and D must come back within ±10 % inside the covered slip range.
+
+### Criteria
+- Simulation recovery test passed (once, before the first real run).
+- 3 final runs consistent: D within ±5 %, B and C within ±15 %. E is too weakly constrained to be a criterion.
+- Valid slip range reported in the parameter file next to the coefficients.
+- **T13b agrees** (see below).
+
+### Pitfalls
+- **v_y pinned near zero** (EKF v_y used by mistake instead of `estimate_vy.py`): the rear axle appears never to slip, and the fit returns an absurdly stiff rear tire (very large B_r). T00 step 7 exists to catch this.
+- **v_y lagging v_x and r**: a trailing average (ForzaETH's on-board version lags by ≈ 50 ms) shifts v_y relative to the other signals. `estimate_vy.py` uses a centered difference, which has no lag.
+- **v_y converted twice** (adapter and their code): the rear slip angles are shifted by l_r · r / v_x, and the understeer balance is wrong.
+- **Commanded ≠ real steering**: bad T06 calibration, or the servo saturating in rate (δ̇_max, T08) during fast direction changes.
+- **Peak not reached**: laps rarely drive the tires to their limit, so D (≈ μ) is poorly determined. T13b measures it directly.
+- **No left/right information**: their code mirrors the data (v_y, r, δ → −v_y, −r, −δ) to double it, so it cannot see an asymmetry. T13b checks symmetry.
+
+---
+
+## T13b — Reduced steady-state circles (validation)
+
+**Parameters**: μ (D at the peak), understeer gradient, **measured MAP table**; validation of T13a.
 
 ### Procedure
 1. Area of at least 8 × 8 m, with protection.
 2. **Constant steering, increasing speed**:
-   - δ ∈ {±0.10; ±0.15; ±0.20; ±0.25; ±0.30; ±0.35} rad (depending on available space),
+   - δ ∈ {±0.15; ±0.25} rad,
    - speed steps of 0.5 m/s, each **held ≥ 3 s** (≥ 1 lap if possible),
    - from 1 m/s up to loss of grip (or the speed the space allows).
 3. Commands from the `sysid_commander` (open loop), which publishes step markers.
 4. Tires cleaned, 2 warm-up laps before the series.
-5. Repeat the full series a second time (repeatability).
 
 ### Processing
 For each step, over the settled part (after 1 s):
-1. Means of r (IMU, bias removed), v_x and v_y (particle filter velocity **projected into the car frame**, then averaged).
-2. a_y = v_x · r; β = atan(v_y / v_x).
+1. Means of r (IMU, bias removed), v_x and v_y,base_link (from `estimate_vy.py`).
+2. Convert to the CG: v_y,CG = v_y,base_link + l_r · r. Then a_y = v_x · r and β = atan(v_y,CG / v_x).
 3. Lateral force per axle (steady-state equilibrium):
    - F_yf = m · a_y · l_r / (L · cos δ)
    - F_yr = m · a_y · l_f / L
 4. Loads: F_zf = m · g · l_r / L, F_zr = m · g · l_f / L (correct for longitudinal transfer if a_x ≠ 0, normally ≈ 0).
-5. Slip angles:
-   - α_f = δ − atan((v_y + l_f · r) / v_x)
-   - α_r = −atan((v_y − l_r · r) / v_x)
-6. Scatter of F_y/F_z against α for each axle → fit:
-   - **linear** over |α| < 0.05 rad → normalized stiffness C_α,
-   - **simplified Pacejka** F_y = F_z · D · sin(C · atan(B · α)) over the whole scatter.
+5. Slip angles, directly from the rear-axle velocity (equivalent to the CG formulas):
+   - α_r = −atan(v_y,base_link / v_x)
+   - α_f = δ − atan((v_y,base_link + L · r) / v_x)
+6. Plot F_y/F_z against α for each axle, **on top of the T13a curves**.
 7. Max a_y per series → effective μ.
-8. **MAP table**: from the steps, interpolate δ as a function of (a_lat, v) on a regular grid.
+8. **Measured MAP table**: interpolate δ as a function of (a_lat, v) on a regular grid.
 9. Understeer gradient: slope of δ − L/R against a_y in the linear region.
 
 ### Criteria
-- Series 1 and 2 consistent: D (≈ μ) within ±5 %, B and C within ±15 %.
+- Inside the T13a valid slip range, the T13b points lie within ±10 % of the T13a curves.
+- Measured MAP table and the T13a table differ by less than 0.02 rad over the region both cover.
+- μ from T13b vs D from T13a: if they differ by more than 10 %, the T13a runs did not reach the peak. Use the T13b value for D (front and rear scaled by the same factor) and note it in the provenance.
 - Left/right symmetry within ±10 % (otherwise: revisit geometry setup or steering offset).
-- RMS residual of the Pacejka fit < 10 % of D.
-- **Cross-check**: the measured MAP table and the table generated from the fitted Pacejka model (see architecture, §6.1) differ by less than 0.02 rad over the covered region.
 
 ### Pitfalls
-- v_y from the particle filter is noisy: average over long steps, and discard steps where localization jumped.
+- v_y is noisy (it is a pose derivative): average over long steps, and discard steps where localization jumped.
 - If the car does not hold a stable circle (growing drift), the step is not in steady state: discard it.
 - At very low speed, α is small and dominated by noise: use it mainly for the slope.
 
-**Further reading**: tire models (Pacejka's book, MathWorks Magic Formula page) and the MAP paper, which describes this same steady-state identification, in Appendix C.
+**Further reading**: Dikici et al. and their code (the T13a method), the MAP paper (which describes the T13b steady-state identification), and tire models (Pacejka's book, MathWorks Magic Formula page), in Appendix C.
 
 ---
 
 ## T14 — Dynamic maneuvers and multi-step fit
 
-**Parameters**: refined Pacejka (B, C, D front/rear), verification of I_z, τ_δ and τ_v under load.
+**Parameters**: refined Pacejka (B, C, D, E front/rear), verification of I_z, τ_δ and τ_v under load.
 
 ### Procedure (maneuvers, all from the commander)
 1. **Steering steps at constant speed**: v ∈ {3, 4, 5, 6} m/s; δ from 0 → ±0.1, ±0.2; hold 1 s.
@@ -417,11 +539,11 @@ For each step, over the settled part (after 1 s):
 
 ### Processing (multi-step prediction error)
 1. Split all recordings into segments of **0.5 s and 1.0 s** (controller horizons), with 50 % overlap.
-2. Initial state of each segment: pose, v_x, v_y, r, δ (reconstructed), v (VESC).
+2. Initial state of each segment: pose, v_x, v_y (converted from `base_link` to the CG, §1.3), r, δ (reconstructed), v (VESC).
 3. Simulate the **reference model** (shared library, JAX backend) with the recorded commands.
 4. Cost: weighted sum of errors (x, y, ψ, v_x, r) over the segment, normalized by the standard deviation of each quantity.
-5. Free parameters: B, C, D front/rear; optionally I_z, τ_δ, τ_v (with a regularization term toward the values from T04/T08/T09).
-6. Initialization: results from T13. Optimizer: `scipy.optimize.least_squares` or Adam/L-BFGS with JAX gradients.
+5. Free parameters: B, C, D, E front/rear; optionally I_z, τ_δ, τ_v (with a regularization term toward the values from T04/T08/T09).
+6. Initialization: results from T13a (with D corrected by T13b if needed). Optimizer: `scipy.optimize.least_squares` or Adam/L-BFGS with JAX gradients.
 7. **Split** training (70 %) and validation (30 %, by whole maneuver, not by segment).
 
 ### Criteria (initial targets, to revisit after the first campaign)
@@ -461,16 +583,73 @@ For each step, over the settled part (after 1 s):
 
 **Procedure**
 1. Check T05 (2 straight-line passes).
-2. Mini-T13: 2 values of δ (±0.20), 1 m/s steps up to loss of grip (≈ 3 min).
-3. 3 track laps with the safe controller at 70 % (≈ 2 min).
-4. Fit: only D front/rear (and a common factor on B), initialized at the reference values; or a ForzaETH-style method (residual network → virtual steady-state data → Pacejka refit).
+2. **T13a on the new surface**: laps with Pure Pursuit at 80 %, then 100 % of a conservative speed profile, at least 30 s each (≈ 3 min). Fit after each run; the training itself takes seconds.
+3. If the T13a valid slip range is small (the car never got near the limit), add a **mini-T13b**: δ = ±0.20, 1 m/s steps up to loss of grip (≈ 3 min), to fix D.
+4. Fallback if the adapter fails: fit only D front/rear (and a common factor on B) on the mini-T13b data, starting from the reference values.
 5. Regenerate the MAP table and speed profile; reload the controllers.
+6. On a new track, start with a uniform μ; per-sector values (T17) do not transfer. Run T17 stage A during practice if time allows.
 
 **To prepare before the competition**: a single script that chains processing → fitting → file generation → report in one command, tested on at least two known surfaces.
 
 **Criterion**: the full procedure, from the first recording to reloaded controllers, fits within 30 minutes.
 
 **Further reading**: Dikici et al., "Learning-Based On-Track System Identification for Scaled Autonomous Racing in Under a Minute", and its code (ForzaETH/On-Track-SysID), in Appendix C.
+
+---
+
+## T17 — Per-sector grip (friction along the track)
+
+**Parameter**: μ(s), one value per track sector, written into the `mu` column of the raceline CSV (architecture, §5.2).
+
+**Objective**: grip is rarely uniform around a track (dust, painted lines, floor joints, mats, cleaner racing line). A single μ is either too optimistic in the worst sector or too conservative everywhere else.
+
+**What other teams do**:
+- **ForzaETH** cut the raceline into sectors and tune a speed scale per sector by hand during practice (`sector_tuner` package of their race stack). They do not identify μ.
+- **TUM** (full-scale) plan with a friction map in their trajectory optimizer (`frictionmap` module of `global_racetrajectory_optimization`).
+- We found no RoboRacer team publishing a per-sector μ *identification*. Stage A below is the common practice; stages B and C are our additions.
+
+**Speed scale and μ are the same knob**: corner speed is v = √(μ·g/κ), so scaling a sector's speed by k is equivalent to **μ = k² · μ₀**. A scale of 0.9 means μ ≈ 0.81 · μ₀.
+
+**Prerequisites**:
+- μ₀ and the tire curves from T13a / T13b; a validated parameter set (T15) for stage C.
+- The speed profile generator reads `mu` **per point**, including in its backward (braking) pass, so a slippery sector also moves the braking point before it.
+- `estimate_vy.py` (slip detection).
+
+### Procedure
+1. **Define sectors**: cut the raceline by s into 6–12 sectors, with boundaries on straights rather than mid-corner. Note visible surface changes (tape, joints, dust) and put boundaries there. Store them in `sectors.yaml` next to the map (name, s_start, s_end).
+2. **Stage A — manual scaling (always)**: start with every sector at μ₀ and a global limit of 80 %. During practice, raise one sector at a time by 0.05 in speed scale, at least 3 laps per change, until the car slides in that sector (operator observation or a slip flag, below); then back off by 0.05. The tool writes μ = k² · μ₀ into the `mu` column and regenerates the speed profile. Every change goes in the session log.
+3. **Stage B — grip used per sector (automatic)**: after every session, run `sector_grip.py analyze` on all recorded laps, whatever the controller. It suggests a value per sector (Processing, below); the operator accepts or rejects it.
+4. **Stage C — model-based fit (optional)**: once the parameter set is validated (T15), fit one grip factor per sector on race laps (Processing, below).
+5. **Each new session** (and at competitions after T16): sector values are not transferable to another track. On the same track, check them with 3 laps at the start of the session, since dust and cleaning change the surface during a day.
+
+### Processing
+**Stage B** (`sector_grip.py analyze`):
+1. Per sample: s (pose projected onto the raceline), a_x, a_y (IMU, bias removed; or a_y = v_x · r), combined acceleration a = √(a_x² + a_y²).
+2. **Slip flags**:
+   - rear slip angle α_r = −atan(v_y,base_link / v_x) beyond the T13a valid range;
+   - yaw rate error |r − r_model| > 0.3 rad/s, with r_model from the shared model run on the recorded commands;
+   - wheel spin: VESC speed − particle filter speed > 0.3 m/s.
+3. Per sector:
+   - **lower bound** μ_low = 95th percentile of a/g over samples without slip flags (the grip certainly available);
+   - **upper bound** μ_high = median of a/g at the onset of slip events, if there are any.
+4. **Suggestion**: with slip events, μ = 0.95 · μ_high; without, μ = max(μ_current, μ_low), flagged "limit not reached" (there is no evidence to go higher). Never more than 10 % above the T13b μ without operator confirmation.
+
+**Stage C** (`sector_grip.py fit`, using `multistep_fit.py`):
+- Multiply D (front and rear) by a factor λ_k in sector k; freeze everything else; minimize the multi-step prediction error of T14 over race laps, with a regularization term pulling λ_k toward 1.
+- Only fit sectors where the tires are used above about 60 % of μ₀ · g. Below that the tires work in their linear region, where the force depends on the cornering stiffness, not on μ: λ_k is unobservable there and stays at 1.
+
+### Criteria
+- Sector values from two sessions agree within ±10 %. Otherwise the surface is changing (dust): keep the lower value.
+- With per-sector μ, the lap time is no worse than with uniform μ, with no more slip events.
+- Every sector value carries its provenance: method (manual / grip used / fit), date, sessions used (architecture, §3).
+
+### Pitfalls
+- **μ is only visible near the limit**: a sector driven gently says nothing about its grip. Stage B can only confirm a lower bound there.
+- **Braking zones**: a sector that starts with hard braking mostly tests longitudinal grip. Use the combined acceleration, not a_y alone.
+- **Sector boundary inside a corner**: the braking point then depends on the previous sector's μ. Move the boundary to the straight.
+- **Surface drift during the day**: dust builds up or gets cleaned off by the cars. Compare with the 3 check laps of step 5 before trusting old values.
+
+**Further reading**: ForzaETH `sector_tuner`, TUM friction maps, and Rosolia & Borrelli's Learning MPC (learning from previous laps), in Appendix C.
 
 ---
 
@@ -485,7 +664,7 @@ For each step, over the settled part (after 1 s):
 | Wheel radius | r_wheel | m | 0.045–0.055 | T01 | T03, T07 |
 | Mass | m | kg | 3–4.5 | T02 | dynamic |
 | CG to front / rear axle | l_f, l_r | m | ≈ L/2 each | T02 | dynamic, KS (β) |
-| CG height | h | m | 0.05–0.08 | T03 | load transfer |
+| CG height | h | m | 0.05–0.08 | T03 | load transfer (not used by T13a) |
 | Yaw inertia | I_z | kg·m² | 0.04–0.08 | T04, T14 | dynamic |
 | Steering offset | — | servo units | — | T05 | VESC interface |
 | Steering gain / table | — | servo units/rad | — | T06 | VESC interface |
@@ -496,12 +675,14 @@ For each step, over the settled part (after 1 s):
 | Speed loop time constant | τ_v | s | 0.05–0.15 | T09 | MPC, MPPI, sim |
 | Longitudinal envelope | a_max(v), a_min(v) | m/s² | ±5–9 | T10 | speed profile, MPC, MPPI |
 | Rolling / drag resistance | c₀, c₁, c₂ | m/s², 1/s, 1/m | small | T11 | sim (optional) |
-| Delays | τ_delay_act, τ_delay_loc | s | 0.02–0.05 each | T12 | all |
-| Friction coefficient | μ | — | 0.6–1.2 (surface-dependent) | T13 | speed profile, MPPI |
-| Linear cornering stiffness | C_α | 1/rad (normalized) | — | T13 | linear tire model, sim |
-| Tire coefficients front / rear | B, C, D | —, —, — | B 5–15, C 1.1–1.8, D ≈ μ | T13, T14 | dynamic |
-| Understeer gradient | K_us | rad/(m/s²) | small, positive | T13 | diagnostics, MAP sanity check |
-| MAP table | δ(a_lat, v) | rad | — | T13 + model | MAP |
+| Delays | τ_delay_act, τ_delay_loc | s | 0.02–0.05 each | T12 | all, T13a steering shift |
+| Friction coefficient | μ | — | 0.6–1.2 (surface-dependent) | T13b (D from T13a) | speed profile, MPPI |
+| Linear cornering stiffness | C_α | 1/rad (normalized) | — | B·C·D from T13a | linear tire model, sim |
+| Tire coefficients front / rear | B, C, D, E | —, —, —, — | B 5–15, C 1.1–1.8, D ≈ μ, E ≤ 1 | T13a, T14 | dynamic |
+| Per-sector friction | μ(s) | — | μ₀ ± 20 % | T17 | speed profile, MPC, MPPI |
+| Valid slip range front / rear | α_f,max, α_r,max | rad | 0.10–0.20 | T13a | MAP table (extrapolation flag) |
+| Understeer gradient | K_us | rad/(m/s²) | small, positive | T13b | diagnostics, MAP sanity check |
+| MAP table | δ(a_lat, v) | rad | — | T13a (model), T13b (measured) | MAP |
 
 The typical values are orders of magnitude for a 1/10 car to spot gross errors, not targets.
 
@@ -517,7 +698,7 @@ The typical values are orders of magnitude for a 1/10 car to spot gross errors, 
 
 **CG position (l_f, l_r)** — Distances from the center of gravity to the front and rear axles (l_f + l_r = L). They decide how the load, and therefore the available grip, is split between the axles, and they set the car's natural balance: more weight at the rear (l_f > l_r) tends toward oversteer, more at the front toward understeer. Also needed for the slip angle β of the kinematic model referenced at the CG.
 
-**CG height (h)** — Height of the center of gravity above the ground. Under braking, acceleration or cornering, load moves between axles in proportion to h. With a low 1/10 car the effect is small, which is why many teams ignore it; it matters mostly for hard braking into turns.
+**CG height (h)** — Height of the center of gravity above the ground. Under braking, acceleration or cornering, load moves between axles in proportion to h. With a low 1/10 car the effect is small, which is why many teams ignore it (the T13a method does too); it matters mostly for hard braking into turns.
 
 **Yaw inertia (I_z)** — Resistance of the car to changes in yaw rate. Together with the tire stiffnesses it sets how quickly the car responds to a steering input (the transient). Too low in the model and the controller expects a faster response than the car gives; too high and it over-corrects.
 
@@ -541,13 +722,17 @@ The typical values are orders of magnitude for a 1/10 car to spot gross errors, 
 
 **Friction coefficient (μ)** — Ratio of maximum tire force to normal load: the maximum lateral acceleration is roughly μ·g. Depends heavily on the surface and tire condition, which is why the parameter file is per surface. Drives the speed profile (corner speed ≈ √(μ·g / κ)).
 
+**Per-sector friction (μ(s))** — The friction coefficient of each track sector, stored per point in the `mu` column of the raceline. It lets the speed profile go faster where grip is good and slower where it is poor, instead of using the worst case everywhere. Only measurable where the car has driven near its limit; elsewhere it stays at the uniform μ₀.
+
 **Linear cornering stiffness (C_α)** — Slope of tire lateral force against slip angle at small angles, normalized by the vertical load. Fully describes the tire in the linear region (the `f1tenth_gym` default model uses only this). Valid only well below the grip limit.
 
-**Tire coefficients (B, C, D)** — Parameters of the simplified Pacejka Magic Formula F_y = F_z·D·sin(C·atan(B·α)). D is the peak force ratio (≈ μ), C shapes the curve (how sharply it peaks), B·C·D is the initial slope (≈ C_α). One set for the front axle and one for the rear: the difference between them decides understeer versus oversteer at the limit.
+**Tire coefficients (B, C, D, E)** — Parameters of the Pacejka Magic Formula F_y = F_z·D·sin(C·atan(B·α − E·(B·α − atan(B·α)))). D is the peak force ratio (≈ μ), C shapes the curve (how sharply it peaks), B·C·D is the initial slope (≈ C_α), and E adjusts the curvature near the peak (E = 0 gives the simplified formula). One set for the front axle and one for the rear: the difference between them decides understeer versus oversteer at the limit. T13a identifies all four; E is weakly determined and mostly matters near the peak.
+
+**Valid slip range (α_f,max, α_r,max)** — The largest slip angles actually present in the T13a data (95th percentile). The fitted curves are only trustworthy below them; beyond, they are extrapolation. Stored next to the coefficients so the MAP table generator and the controllers can tell measured from extrapolated behavior.
 
 **Understeer gradient (K_us)** — How much extra steering is needed per unit of lateral acceleration compared with the kinematic value. Positive = understeer (normal for a stable car). A quick diagnostic: it explains why Pure Pursuit drifts wide in fast turns and why MAP compensates.
 
-**MAP table (δ(a_lat, v))** — For each speed, the steering angle that produces a given lateral acceleration in steady state. It is the only model MAP uses on board. It can be measured directly (T13) or generated from the tire model; the two must agree.
+**MAP table (δ(a_lat, v))** — For each speed, the steering angle that produces a given lateral acceleration in steady state. It is the only model MAP uses on board. It can be generated from the tire model (T13a) or measured directly (T13b); the two must agree.
 
 ## Appendix B — Processing scripts to write
 
@@ -556,13 +741,16 @@ All scripts live in `sysid/scripts/`, read the Parquet files produced by `bag_to
 | Script | Tests | One-line summary |
 |---|---|---|
 | `bag_to_parquet.py` | all | Convert rosbags to synchronized, time-aligned tables |
+| `estimate_vy.py` | T00, T13a, T13b, T14, T16 | Offline lateral velocity at `base_link` from the particle filter pose (IMU fallback) |
 | `segment_by_marker.py` | T05–T16 | Cut recordings into labeled segments |
 | `fit_circle.py` | T05, T06 | Fit circles/lines to trajectories, derive steering angle |
 | `fit_first_order.py` | T08, T09 | Fit first-order actuator models with rate limit and delay |
 | `xcorr_delay.py` | T12 | Estimate pure delays by cross-correlation |
-| `steady_state_tires.py` | T13 | Tire forces and slip angles, Pacejka fit, measured MAP table |
+| `forzaeth_adapter.py` | T13a, T16 | Run ForzaETH's on-track identification on our recordings and import the result |
+| `steady_state_tires.py` | T13b | Tire forces and slip angles from circles, μ, measured MAP table |
 | `multistep_fit.py` | T14, T15 | Fit model parameters on multi-step prediction error |
 | `quick_reid.py` | T16 | Full re-identification pipeline for competitions |
+| `sector_grip.py` | T17 | Define sectors, apply manual scaling, suggest and fit per-sector μ |
 | `report.py` | all | Generate reports and update the parameter file |
 
 ### `bag_to_parquet.py`
@@ -573,17 +761,26 @@ All scripts live in `sysid/scripts/`, read the Parquet files produced by `bag_to
 - **Method**: read messages with `rosbag2_py`, use header timestamps (acquisition time), apply the static and dynamic transforms (reuse `TFStore` from `particle_filter/offline_sensor_calibration.py`), remove the gyro bias measured in T00, convert ERPM to speed with the current gain, interpolate onto the common time base.
 - **Notes**: also checks timing (gaps, out-of-order stamps, the T00 sync spike) and refuses to produce output if the required topics are missing.
 
+### `estimate_vy.py`
+
+- **Purpose**: provide the lateral velocity v_y at `base_link` (rear axle), which no Arcus node estimates and which T13a, T13b and T14 need.
+- **Input**: `merged.parquet` plus the raw `/pf/pose/odom` messages with their own stamps; for the fallback, the IMU (`a_y`, r), v_x, the accelerometer bias and the IMU offset (d_x, d_y) from T00.
+- **Output**: a `vy_base_link` column added to `merged.parquet`, plus a `vy_method` tag; plots of v_y against time and against a_y for the T00 check.
+- **Method (default, as ForzaETH)**: ForzaETH's `carstate_node.py` differentiates the localization pose of `base_link` in the map frame, rotates the velocity into the car frame, and averages it over the last 0.1 s; On-Track-SysID then low-pass filters it. Offline we do the same, but better: a **centered** difference over ±0.05 s using the real pose stamps (no lag, unlike their trailing average), rotation by the heading at the center sample, then resampling onto the common time base. Poses flagged as jumps (displacement inconsistent with v_x) are dropped and interpolated.
+- **Method (fallback, if T00's noise criterion fails)**: a Kalman (RTS) smoother over the whole run, at the IMU point. States: v_y,IMU and the accelerometer bias b_ay. Prediction: v̇_y = a_y,meas − r · v_x − b_ay. Corrections: the pose-derivative v_y moved to the IMU point (low weight), and v_y,rear = 0 pseudo-measurements only on straight, constant-speed stretches (|r| and |a_y| near zero, **never in corners**). Output converted back with v_y,base_link = v_y,IMU − r · d_x.
+- **Notes**: integrating a_y alone is not an option: a 0.05 m/s² bias or 1° of body roll drifts by 0.5–1.7 m/s in 10 s, while the signal is 0.05–0.3 m/s. The output is always the **raw `base_link` value**: the CG conversion is done by the consumer (§1.3).
+
 ### `segment_by_marker.py`
 
 - **Purpose**: split a recording into the individual steps of a test (one circle, one speed step, one steering step).
 - **Input**: `merged.parquet` + the `/sysid/marker` and `/deadman_active` topics.
 - **Output**: a segment index (`segments.csv`: start, end, test ID, profile name, setpoint values) and optionally one file per segment.
-- **Method**: the commander publishes a marker at the start and end of each step with its parameters; segments where the dead-man switch was released are dropped; an optional "settling time" trims the start of each segment (e.g. 1 s for T13).
+- **Method**: the commander publishes a marker at the start and end of each step with its parameters; segments where the dead-man switch was released are dropped; an optional "settling time" trims the start of each segment (e.g. 1 s for T13b).
 
 ### `fit_circle.py`
 
 - **Purpose**: measure the actual turning radius driven for each steering command (T06), or the residual curvature of a straight line (T05).
-- **Input**: pose segments from the particle filter, L, the `base_link` → rear axle offset.
+- **Input**: pose segments from the particle filter, L. `base_link` is on the rear axle, so the fitted radius is directly R_rear.
 - **Output**: radius R and RMS residual per segment; δ_actual = atan(L / R_rear); the fitted gain and the steering table (cmd → δ and its inverse); plots of δ_actual vs δ_cmd for left and right.
 - **Method**: Kåsa algebraic fit (linear least squares, fast, good initial guess) followed by a geometric fit (minimizes true distance to the circle, iterative). For T05, a line fit; any remaining curvature becomes an angle offset.
 - **Notes**: Kåsa is biased toward small circles when only part of an arc is available, hence the requirement of 1.5 laps and the geometric refinement.
@@ -603,12 +800,20 @@ All scripts live in `sysid/scripts/`, read the Parquet files produced by `bag_to
 - **Output**: delay estimate with its spread across repetitions; the cross-correlation curve.
 - **Method**: detrend and normalize both signals, compute the cross-correlation, take the lag of the peak, refine with parabolic interpolation for sub-sample resolution. The chirp input (several frequencies) makes the peak sharp and unambiguous.
 
+### `forzaeth_adapter.py`
+
+- **Purpose**: run ForzaETH's on-track tire identification (T13a, T16) on Arcus recordings without porting their ROS 1 node.
+- **Input**: `merged.parquet` of the T13a runs, with `vy_base_link` from `estimate_vy.py`; L, m, l_f, l_r, I_z from the parameter file; τ_delay_act (T12); a vendored copy of their `src/helpers` (MIT license) with the `rospkg` path lookups removed.
+- **Output**: Pacejka B, C, D, E front/rear written to the parameter file (with provenance and the valid slip range); the CSV given to their code; their fit plots; slip angle histograms per axle.
+- **Method**: resample to 50 Hz; take v_x, v_y (raw `base_link` value, **not** converted: their code adds l_r · r itself when `racecar_version` is not `"SIM"`), r and the `/drive` steering angle; keep v_x > 1 m/s; write `v_x,v_y,omega,delta`; set the steering shift to round(τ_delay_act / 0.02) samples; call their `nn_train` with the vehicle file built from our parameters; convert their `C_Pf` / `C_Pr` vectors to our convention (order and D normalization checked once against `pacejka_formula.py`, see T13a); compute the valid slip range from the measured data.
+- **Notes**: a regression test runs the adapter on simulated laps with known tires (T13a, "Before the first use") and fails if B, C or D are off by more than 10 %.
+
 ### `steady_state_tires.py`
 
-- **Purpose**: the core tire identification from the circle tests (T13).
-- **Input**: T13 segments (one per steering/speed step), m, l_f, l_r, L, δ table from T06.
-- **Output**: per step: v_x, v_y, r, a_y, β, α_f, α_r, F_yf, F_yr; fitted C_α (front/rear), Pacejka B, C, D (front/rear), μ, understeer gradient; the measured MAP table δ(a_lat, v); plots of F_y/F_z vs α with the fitted curves.
-- **Method**: average each settled step; compute axle forces from steady-state equilibrium and slip angles from kinematics (formulas in T13); fit a straight line at small slip angles, then the Pacejka curve over the whole range by non-linear least squares; interpolate the steps onto a regular (a_lat, v) grid for the MAP table.
+- **Purpose**: tire identification from the circle tests (T13b), used to validate T13a and to measure μ and the MAP table directly.
+- **Input**: T13b segments (one per steering/speed step), m, l_f, l_r, L, δ table from T06, the T13a curves for comparison.
+- **Output**: per step: v_x, v_y (at `base_link` and at the CG), r, a_y, β, α_f, α_r, F_yf, F_yr; μ, understeer gradient; the measured MAP table δ(a_lat, v); plots of F_y/F_z vs α with the T13a curves overlaid; pass/fail of the T13b criteria.
+- **Method**: average each settled step; compute axle forces from steady-state equilibrium and slip angles from the rear-axle velocity (formulas in T13b); interpolate the steps onto a regular (a_lat, v) grid for the MAP table. Can also fit its own Pacejka curve as a fallback (T16, step 4).
 - **Notes**: discards steps where the localization jumped or the yaw rate was not steady (standard deviation above a threshold).
 
 ### `multistep_fit.py`
@@ -624,8 +829,20 @@ All scripts live in `sysid/scripts/`, read the Parquet files produced by `bag_to
 - **Purpose**: re-identify grip on a new surface at a competition, in one command (T16).
 - **Input**: the reference parameter file, the T16 recordings.
 - **Output**: a new parameter file for the surface, a regenerated MAP table and speed profile, a one-page report comparing new and reference values.
-- **Method**: chains `bag_to_parquet` → `segment_by_marker` → a reduced `steady_state_tires` (only D front/rear and a common B factor) → optional short `multistep_fit` on the laps → `gen_map_lut` and `gen_speed_profile` → `report`.
+- **Method**: chains `bag_to_parquet` → `estimate_vy` → `forzaeth_adapter` on the laps → (if a mini-T13b was driven) `steady_state_tires` to check or correct D → `gen_map_lut` and `gen_speed_profile` → `report`. Falls back to a reduced `steady_state_tires` fit (only D front/rear and a common B factor) if the adapter fails.
 - **Notes**: must run on a laptop in a few minutes; tested beforehand on at least two known surfaces.
+
+### `sector_grip.py`
+
+- **Purpose**: manage the per-sector grip of T17, from manual tuning to automatic suggestions.
+- **Input**: the raceline CSV, `sectors.yaml`, the parameter file (μ₀, tire curves, valid slip range); for `analyze` and `fit`, `merged.parquet` of race laps with `vy_base_link`.
+- **Output**: an updated `mu` column in the raceline CSV, the regenerated speed profile, and a per-sector report (μ_low, μ_high, slip events, suggestion, provenance).
+- **Method**: four subcommands:
+  - `define`: cut the raceline into sectors by s (from a list of boundaries or by clicking on a plot of the map), write `sectors.yaml`;
+  - `scale`: set a sector's speed scale k, write μ = k² · μ₀ for its points, call `gen_speed_profile`;
+  - `analyze`: stage B of T17 (slip flags, grip used per sector, suggestions);
+  - `fit`: stage C of T17, a call to `multistep_fit.py` with one D factor per sector and every other parameter frozen.
+- **Notes**: never writes a suggestion into the raceline without operator confirmation; keeps a history of every μ change with its method and date.
 
 ### `report.py`
 
@@ -649,15 +866,18 @@ Organized by topic, with the tests each one helps with. Links were checked on De
 
 ### Tire models (Pacejka, cornering stiffness)
 
-- **Hans B. Pacejka — *Tire and Vehicle Dynamics*** (3rd ed., Elsevier). The primary reference for the Magic Formula; chapter 4 covers the formula and the meaning of B, C, D, E. [Publisher page](https://shop.elsevier.com/books/tire-and-vehicle-dynamics/pacejka/978-0-08-097016-5) — T13, T14.
+- **Hans B. Pacejka — *Tire and Vehicle Dynamics*** (3rd ed., Elsevier). The primary reference for the Magic Formula; chapter 4 covers the formula and the meaning of B, C, D, E. [Publisher page](https://shop.elsevier.com/books/tire-and-vehicle-dynamics/pacejka/978-0-08-097016-5) — T13a, T13b, T14.
 - **MathWorks — Tire (Magic Formula) block documentation**. Short, practical explanation of the four coefficients and typical values. [Link](https://www.mathworks.com/help/sdl/ref/tiremagicformula.html)
 - **Hans B. Pacejka — Wikipedia**. Background on the Magic Formula family of models. [Link](https://en.wikipedia.org/wiki/Hans_B._Pacejka)
 
 ### System identification for scaled racing cars
 
-- **Dikici et al. (ForzaETH) — "Learning-Based On-Track System Identification for Scaled Autonomous Racing in Under a Minute"** (RA-L 2025). The method suggested for T16: residual neural network on a nominal model, then a Pacejka refit; needs about half a minute of driving. [arXiv 2411.17508](https://arxiv.org/abs/2411.17508) · [Code: ForzaETH/On-Track-SysID](https://github.com/ForzaETH/On-Track-SysID) — T13, T14, T16.
-- **Becker et al. (ETH PBL) — "Model- and Acceleration-based Pursuit Controller"** (MAP). Explains the steady-state steering table MAP needs and how it was identified. [arXiv 2209.04346](https://arxiv.org/abs/2209.04346) — T13, architecture §6.1.
-- **ForzaETH Race Stack** — full open-source stack including their identification tools. [arXiv 2403.11784](https://arxiv.org/abs/2403.11784) · [Code](https://github.com/ForzaETH/race_stack)
+- **Dikici et al. (ForzaETH) — "Learning-Based On-Track System Identification for Scaled Autonomous Racing in Under a Minute"** (RA-L 2025). The main tire identification method (T13a, T16): residual neural network on a nominal model, then a Pacejka refit; needs about half a minute of driving. [arXiv 2411.17508](https://arxiv.org/abs/2411.17508) · [Code: ForzaETH/On-Track-SysID](https://github.com/ForzaETH/On-Track-SysID) — T13a, T16. Their code is ROS 1; we only reuse its training part offline (`forzaeth_adapter.py`).
+- **Becker et al. (ETH PBL) — "Model- and Acceleration-based Pursuit Controller"** (MAP). Explains the steady-state steering table MAP needs and how it was identified. [arXiv 2209.04346](https://arxiv.org/abs/2209.04346) — T13b, architecture §6.1.
+- **ForzaETH Race Stack** — full open-source stack including their identification tools. [arXiv 2403.11784](https://arxiv.org/abs/2403.11784) · [Code](https://github.com/ForzaETH/race_stack). How they get v_y for On-Track-SysID: [`carstate_node.py`](https://github.com/ForzaETH/f1tenth_system/blob/noetic/racecar/racecar/scripts/carstate_node.py) (pose differentiation) and [`SE_launch.launch`](https://github.com/ForzaETH/f1tenth_system/blob/noetic/racecar/racecar/launch/SE_launch.launch) (EKF fusing VESC odometry, whose v_y is hard-coded to 0 in [`vesc_to_odom.cpp`](https://github.com/ForzaETH/vesc/blob/main/vesc_ackermann/src/vesc_to_odom.cpp)) — T00, `estimate_vy.py`.
+- **ForzaETH `sector_tuner`** — their tool for cutting the raceline into sectors and scaling the speed of each one live (the common practice behind T17, stage A). [Code](https://github.com/ForzaETH/race_stack/tree/ros-noetic/f110_utils/nodes/sector_tuner) — T17.
+- **TUM — friction maps in `global_racetrajectory_optimization`** — minimum-time trajectory optimization with friction that varies over the track (`frictionmap` module, example maps in `inputs/frictionmaps`). Full-scale, but the same idea as the `mu` column. [Code](https://github.com/TUMFTM/global_racetrajectory_optimization) — T17.
+- **Rosolia & Borrelli — Learning MPC** — a controller that improves lap after lap from stored data, tested on 1/10 cars; local grip is learned implicitly. "Learning Model Predictive Control for Iterative Tasks" [arXiv 1609.01387](https://arxiv.org/abs/1609.01387) · "Learning How to Autonomously Race a Car: a Predictive Control Approach" [arXiv 1901.08184](https://arxiv.org/abs/1901.08184) — T17 (background).
 - **Steve Brunton — "Data-Driven Control" lecture series** (YouTube channel "eigensteve"). Intuitive introduction to system identification, from linear models to sparse non-linear models (SINDy). [Linear system identification lecture](https://classcentral.com/course/youtube-data-driven-control-linear-system-identification-177930) · [Full series](https://classcentral.com/course/youtube-data-driven-control-with-machine-learning-80326) — background for T14.
 
 ### Measurement techniques

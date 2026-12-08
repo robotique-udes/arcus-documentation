@@ -7,6 +7,12 @@
 - [gap_follow](code-and-simulation/arcus-repo/gap_follow.md)
 - [pure_pursuit](code-and-simulation/arcus-repo/pure_pursuit.md)
 - [track_zone_manager](code-and-simulation/arcus-repo/track_zone_manager.md)
+- [arcus_sysid](code-and-simulation/arcus-repo/arcus_sysid.md)
+
+## Vehicle identification
+- [Identification test plan](vehicle_identification/identification_test_plan.md)
+- [Shared model architecture](vehicle_identification/shared_model_architecture.md)
+- [arcus_sysid: system identification commander](code-and-simulation/arcus-repo/arcus_sysid.md)
 
 ## Shared Code & Simulation
 - [Programming Standards](code-and-simulation/programming-standards.md)
