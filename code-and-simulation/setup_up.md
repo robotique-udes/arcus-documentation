@@ -298,6 +298,10 @@ The 3D branch changes the Dockerfile (ROS2 **Jazzy**, RTAB-Map, ZED messages, et
 ```bash
 arcus2d-down
 ```
+- **Before building, update the submodules** (RoboRacer Sim is a git submodule of arcus-simulation). Do it every time you pull or change branch in arcus-simulation, so the submodule matches the commit the branch expects:
+```bash
+cd ~/arcus-simulation && git submodule update --init --recursive
+```
 - Build the image (long the first time):
 ```bash
 arcus-build
