@@ -226,6 +226,8 @@ The team is moving from the 2D stack (lidar, *f1tenth_gym*, the **arcus** repo) 
 | `pure_pursuit` | Waypoint following (`/pure_pursuit/drive`). |
 | `arcus_msgs` | Messages and services. |
 
+How it works inside, and why: [arcus-3D](arcus-3d/arcus-3d.md) and [roboracer_bridge design notes](arcus-simulation/roboracer_bridge.md).
+
 You keep the old 2D setup: both stacks run from the **same docker image**, in two different containers (*arcus* for 2D, *arcus-3d* for 3D). **Run only one container at a time** (both use the host network and the sim's ports).
 
 ## 3.1 Cloning arcus-3D

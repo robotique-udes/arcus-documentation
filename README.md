@@ -21,6 +21,10 @@
 - [Particle Filter](code-and-simulation/particle-filter.md)
 - [Launch Car Packages](code-and-simulation/launch_car_packages.md)
 - [Arcus VESC car guide](code-and-simulation/arcus-vesc/arcus-vesc.md)
+- [arcus-3D: shared 3D car code (robot model, localization)](code-and-simulation/arcus-3d/arcus-3d.md)
+- [roboracer_bridge: 3D sim bridge design notes](code-and-simulation/arcus-simulation/roboracer_bridge.md)
+- [socket_adapter: car <-> local ROS 2 over foxglove_bridge](code-and-simulation/arcus-simulation/socket_adapter.md)
+- [Map preparation tools](code-and-simulation/arcus-simulation/map_preparation.md)
 - [ParamSaverNode](code-and-simulation/param_saver_node.md)
 
 ## Environment Setup
